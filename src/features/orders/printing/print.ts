@@ -28,8 +28,9 @@ export async function printWithQz({ order, printerName, appName }: PrintArgs) {
 }
 
 export async function ensureQzSecurity() {
+    // The certificate is public; the private key stays on the server and
+    // /api/qz/sign returns the signature (QZ's preferred method).
     const cert = process.env.NEXT_PUBLIC_QZ_CERT;
-    const privateKeyPem = process.env.NEXT_PUBLIC_QZ_PRIVATE_KEY;
 
     if (
         cert &&
@@ -40,55 +41,30 @@ export async function ensureQzSecurity() {
     }
 
     if (
-        privateKeyPem &&
-        typeof window !== "undefined" &&
-        window.crypto?.subtle &&
         qz.security &&
+        typeof qz.security.setSignatureAlgorithm === "function" &&
         typeof qz.security.setSignaturePromise === "function"
     ) {
-        qz.security.setSignaturePromise(async (toSign: string) => {
-            const keyBuffer = pemToArrayBuffer(privateKeyPem);
-            const key = await window.crypto.subtle.importKey(
-                "pkcs8",
-                keyBuffer,
-                {
-                    name: "RSASSA-PKCS1-v1_5",
-                    hash: "SHA-256",
+        // Must match the hash used by /api/qz/sign (QZ Tray 2.1+).
+        qz.security.setSignatureAlgorithm("SHA512");
+        qz.security.setSignaturePromise(
+            (toSign: string) =>
+                (resolve: (signature: string) => void, reject: (error: unknown) => void) => {
+                    fetch("/api/qz/sign", {
+                        method: "POST",
+                        headers: { "content-type": "text/plain" },
+                        body: toSign,
+                        cache: "no-store",
+                    })
+                        .then((response) =>
+                            response.ok
+                                ? response.text()
+                                : Promise.reject(
+                                      new Error(`QZ signing failed (${response.status})`),
+                                  ),
+                        )
+                        .then(resolve, reject);
                 },
-                false,
-                ["sign"],
-            );
-
-            const data = new TextEncoder().encode(toSign);
-            const signature = await window.crypto.subtle.sign(
-                "RSASSA-PKCS1-v1_5",
-                key,
-                data,
-            );
-
-            return arrayBufferToBase64(signature);
-        });
+        );
     }
-}
-
-function pemToArrayBuffer(pem: string): ArrayBuffer {
-    const cleaned = pem
-        .replace(/-----BEGIN [^-]+-----/g, "")
-        .replace(/-----END [^-]+-----/g, "")
-        .replace(/\s+/g, "");
-    const binary = window.atob(cleaned);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes.buffer;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
-    }
-    return window.btoa(binary);
 }
